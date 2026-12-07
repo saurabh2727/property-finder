@@ -72,6 +72,11 @@ def _generate_flow(df: pd.DataFrame, profile: dict):
 
     st.markdown("---")
 
+    # ── Step 1b: Location filter ──────────────────────────────────────────────
+    df = _apply_location_filter(df)
+
+    st.markdown("---")
+
     # ── Step 2: Mode + weight configuration ──────────────────────────────────
     st.markdown("### Configure Recommendation")
 

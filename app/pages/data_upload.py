@@ -50,20 +50,76 @@ def upload_new_data():
     # Data source information
     with st.expander("📋 Supported Data Sources", expanded=False):
         st.markdown("""
-        **Compatible Data Sources:**
-        - **HtAG**: Real estate market data platform
-        - **DSR (Data Services & Research)**: Property analytics
-        - **Suburb Finder**: Demographic and market insights
-        - **Price Finder**: Property valuation data
-        - **CoreLogic**: Comprehensive property data
-        - **Custom CSV/Excel**: Your own formatted data
+**Upload / manual sources (this page):**
+- **HtAG CSV** — core price/yield/growth metrics: Median Price, Rental Yield on Houses, 10 yr Avg. Annual Growth, Distance to CBD, Vacancy Rate, Sales Days on Market
+- **Custom CSV/Excel** — your own research file; any subset of the columns above is accepted
 
-        **Required Fields:**
-        - Suburb, State, Region
-        - Median Price, Rental Yield
-        - Distance to CBD, Population
-        - Supply & demand metrics
-        - Performance indicators
+**Live API & government sources (fetched via checkboxes below):**
+        """)
+
+        import pandas as pd
+        sources_table = pd.DataFrame({
+            "Source": [
+                "Domain API",
+                "ABS Census (SA2)",
+                "ABS SEIFA",
+                "ABS ERP (Population)",
+                "ABS Building Approvals",
+                "NSW Sales Data",
+                "VIC Sales Data",
+                "QLD Sales Data",
+                "ACARA Schools",
+                "OpenStreetMap Amenities",
+                "Walkscore API",
+                "Transport (GTFS stops)",
+                "Crime Data",
+                "Flood Risk",
+                "Bushfire Risk",
+                "ABS Labour Force",
+            ],
+            "Key columns": [
+                "domain_median_list_price, domain_median_rental_estimate",
+                "median_personal_income_weekly, owner_occupied_pct, household_size",
+                "seifa_irsd_decile, seifa_irsad_decile, seifa_irsad_score",
+                "pop_growth_rate_5yr, estimated_resident_population",
+                "total_approvals_12m",
+                "nsw_median_sale_price, median_rent_weekly_actual",
+                "vic_median_sale_price, median_rent_weekly_actual",
+                "qld_median_sale_price, median_rent_weekly_actual",
+                "school_quality_score, school_icsea_median, naplan_mean_score, school_count",
+                "cafe_count, park_count, restaurant_count, supermarket_count, amenity_score",
+                "walkability_score, bike_score",
+                "transit_score, train_station_count, bus_stop_count, tram_stop_count",
+                "crime_risk_score, crime_incidents_per_1000",
+                "flood_risk_score",
+                "bushfire_risk_score",
+                "employment_score, labour_force_participation_rate, unemployment_rate",
+            ],
+            "Dimension": [
+                "Affordability / Investment",
+                "Affordability (proxy), Employment",
+                "Affordability (proxy), Investment",
+                "Investment",
+                "Investment",
+                "Affordability",
+                "Affordability",
+                "Affordability",
+                "Schools",
+                "Lifestyle",
+                "Lifestyle, Transport",
+                "Transport",
+                "Safety",
+                "Investment (negative)",
+                "Investment (negative)",
+                "Employment",
+            ],
+        })
+        st.dataframe(sources_table, use_container_width=True, hide_index=True)
+
+        st.markdown("""
+**Merge key:** all sources are joined on `Suburb` + `State`. Suburb name spelling must be consistent across files.
+
+**Minimum for useful recommendations:** at least `Suburb`, `State`, and `Median Price` from any source.
         """)
 
     # File upload section - foldable

@@ -1,25 +1,124 @@
 import streamlit as st
 import json
 import pickle
-import base64
-from datetime import datetime
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
 import pandas as pd
 
-def initialize_session_state():
-    """Initialize session state variables with persistence and recovery"""
+# ── File-based session persistence ───────────────────────────────────────────
 
-    # Initialize session ID for tracking
+SESSION_DIR = Path(__file__).parent.parent.parent / "data" / "sessions"
+
+
+def _session_dir() -> Path:
+    SESSION_DIR.mkdir(parents=True, exist_ok=True)
+    return SESSION_DIR
+
+
+def _session_path(sid: str) -> Path:
+    return _session_dir() / f"{sid}.pkl"
+
+
+def _cleanup_old_sessions():
+    """Delete session files older than 7 days (runs once per process startup)."""
+    try:
+        cutoff = datetime.now() - timedelta(days=7)
+        for f in _session_dir().glob("*.pkl"):
+            if datetime.fromtimestamp(f.stat().st_mtime) < cutoff:
+                f.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def save_to_file(sid: str) -> bool:
+    """Persist key session data to disk keyed by session ID."""
+    if not sid:
+        return False
+    try:
+        data = {
+            'saved_at': datetime.now().isoformat(),
+            'workflow_step': st.session_state.get('workflow_step', 1),
+            'profile_generated': st.session_state.get('profile_generated', False),
+            'data_uploaded': st.session_state.get('data_uploaded', False),
+            'analysis_complete': st.session_state.get('analysis_complete', False),
+        }
+        if st.session_state.get('customer_profile'):
+            data['customer_profile'] = st.session_state.customer_profile
+        if st.session_state.get('suburb_data') is not None:
+            data['suburb_data'] = st.session_state.suburb_data
+        if st.session_state.get('recommendations') is not None:
+            data['recommendations'] = st.session_state.recommendations
+
+        with open(_session_path(sid), 'wb') as f:
+            pickle.dump(data, f)
+        return True
+    except Exception:
+        return False
+
+
+def restore_from_file(sid: str) -> bool:
+    """Restore session data from disk. Returns True if data was found."""
+    if not sid:
+        return False
+    path = _session_path(sid)
+    if not path.exists():
+        return False
+    try:
+        with open(path, 'rb') as f:
+            data = pickle.load(f)
+
+        if data.get('customer_profile'):
+            st.session_state.customer_profile = data['customer_profile']
+        if data.get('suburb_data') is not None:
+            st.session_state.suburb_data = data['suburb_data']
+        if data.get('recommendations') is not None:
+            st.session_state.recommendations = data['recommendations']
+
+        st.session_state.profile_generated = data.get('profile_generated', False)
+        st.session_state.data_uploaded = data.get('data_uploaded', False)
+        st.session_state.analysis_complete = data.get('analysis_complete', False)
+        st.session_state.workflow_step = data.get('workflow_step', 1)
+        return True
+    except Exception:
+        return False
+
+
+# ── Session initialisation ────────────────────────────────────────────────────
+
+def initialize_session_state():
+    """Initialize session state variables with file-based persistence across browser refreshes."""
+
+    # ── File-based session ID (persists in URL query param) ──
+    if not st.session_state.get('_file_session_loaded', False):
+        _cleanup_old_sessions()
+        try:
+            sid = st.query_params.get('sid')
+        except Exception:
+            sid = None
+
+        if sid:
+            restored = restore_from_file(sid)
+            st.session_state.session_backup_available = restored
+        else:
+            sid = uuid.uuid4().hex[:16]
+            try:
+                st.query_params['sid'] = sid
+            except Exception:
+                pass
+
+        st.session_state.session_file_id = sid
+        st.session_state._file_session_loaded = True
+
+    # ── Navigation ──
     if 'session_id' not in st.session_state:
         st.session_state.session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-
-    # Navigation
     if 'current_page' not in st.session_state:
         st.session_state.current_page = 'home'
-
     if 'workflow_step' not in st.session_state:
         st.session_state.workflow_step = 1
 
-    # API Key persistence flags
+    # ── API keys ──
     if 'user_openai_api_key' not in st.session_state:
         st.session_state.user_openai_api_key = None
     if 'api_key_tested' not in st.session_state:
@@ -27,33 +126,27 @@ def initialize_session_state():
     if 'api_key_load_attempted' not in st.session_state:
         st.session_state.api_key_load_attempted = False
 
-    # Customer profile with persistence check
+    # ── Customer profile ──
     if 'customer_profile' not in st.session_state:
         st.session_state.customer_profile = {}
-
     if 'profile_generated' not in st.session_state:
         st.session_state.profile_generated = False
 
-    # Data upload with persistence check
+    # ── Suburb data ──
     if 'suburb_data' not in st.session_state:
         st.session_state.suburb_data = None
-
     if 'data_uploaded' not in st.session_state:
         st.session_state.data_uploaded = False
 
-    # Multi-source data fetching
+    # ── Multi-source data fetching ──
     if 'raw_fetched_datasets' not in st.session_state:
         st.session_state.raw_fetched_datasets = {}
-
     if 'fetch_status' not in st.session_state:
-        st.session_state.fetch_status = {}  # {source_key: "pending"|"fetching"|"complete"|"failed"}
-
+        st.session_state.fetch_status = {}
     if 'data_source_mode' not in st.session_state:
-        st.session_state.data_source_mode = None  # "upload" | "api" | "hybrid"
-
+        st.session_state.data_source_mode = None
     if 'active_alt_form' not in st.session_state:
-        st.session_state.active_alt_form = None  # "api" | "manual" | None
-
+        st.session_state.active_alt_form = None
     if 'domain_api_key' not in st.session_state:
         try:
             from config.config import DOMAIN_API_KEY
@@ -61,261 +154,58 @@ def initialize_session_state():
         except Exception:
             st.session_state.domain_api_key = None
 
-    # ML model state
+    # ── ML model state ──
     if 'ml_recommender' not in st.session_state:
         st.session_state.ml_recommender = None
-
     if 'ml_results' not in st.session_state:
         st.session_state.ml_results = None
 
-    # Analysis with persistence check
+    # ── Analysis / recommendations ──
     if 'filtered_suburbs' not in st.session_state:
         st.session_state.filtered_suburbs = None
-
     if 'recommendations' not in st.session_state:
         st.session_state.recommendations = None
-
     if 'analysis_complete' not in st.session_state:
         st.session_state.analysis_complete = False
 
-    # Reports
+    # ── Reports ──
     if 'final_report' not in st.session_state:
         st.session_state.final_report = None
 
-    # Session persistence flags
+    # ── Legacy backup flags ──
     if 'session_backup_available' not in st.session_state:
         st.session_state.session_backup_available = False
-
     if 'last_activity' not in st.session_state:
         st.session_state.last_activity = datetime.now()
 
-    # Auto-recover on initialization
-    if not st.session_state.get('session_initialized', False):
-        recovered = recover_session_data()
-        st.session_state.session_initialized = True
-        if recovered:
-            st.session_state.session_backup_available = True
 
-    # Create initial backup if we have data but no backup
-    if (st.session_state.get('customer_profile') or
-        st.session_state.get('suburb_data') is not None or
-        st.session_state.get('recommendations') is not None) and \
-       not st.session_state.get('session_backup_available', False):
-        backup_session_data()
+# ── Save helpers (all persist to file) ───────────────────────────────────────
 
-def backup_session_data():
-    """Create a backup of current session data using browser localStorage simulation"""
-    try:
-        # Create backup data structure
-        backup_data = {
-            'timestamp': datetime.now().isoformat(),
-            'workflow_step': st.session_state.get('workflow_step', 1),
-            'customer_profile': st.session_state.get('customer_profile', {}),
-            'profile_generated': st.session_state.get('profile_generated', False),
-            'data_uploaded': st.session_state.get('data_uploaded', False),
-            'analysis_complete': st.session_state.get('analysis_complete', False),
-            'session_id': st.session_state.get('session_id', ''),
-        }
+def _file_save():
+    """Write current state to disk using the active session ID."""
+    sid = st.session_state.get('session_file_id')
+    if sid:
+        save_to_file(sid)
+    st.session_state.last_activity = datetime.now()
+    st.session_state.session_backup_available = True
 
-        # Handle DataFrame serialization for suburb_data
-        if st.session_state.get('suburb_data') is not None:
-            try:
-                # Convert DataFrame to JSON-serializable format
-                backup_data['suburb_data_json'] = st.session_state.suburb_data.to_json()
-                backup_data['has_suburb_data'] = True
-            except Exception as e:
-                st.warning(f"Could not backup suburb data: {e}")
-                backup_data['has_suburb_data'] = False
-
-        # Handle recommendations data
-        if st.session_state.get('recommendations') is not None:
-            try:
-                # Serialize recommendations (can be dict or DataFrame)
-                recs = st.session_state.recommendations
-                if isinstance(recs, dict):
-                    # Handle DataFrame values in dict
-                    serialized_recs = {}
-                    for key, value in recs.items():
-                        if isinstance(value, pd.DataFrame):
-                            serialized_recs[key] = value.to_json()
-                        else:
-                            serialized_recs[key] = value
-                    backup_data['recommendations'] = serialized_recs
-                else:
-                    backup_data['recommendations'] = str(recs)  # Fallback
-                backup_data['has_recommendations'] = True
-            except Exception as e:
-                st.warning(f"Could not backup recommendations: {e}")
-                backup_data['has_recommendations'] = False
-
-        # Store in session state for persistence across page changes
-        st.session_state.session_backup = backup_data
-        st.session_state.session_backup_available = True
-        st.session_state.last_activity = datetime.now()
-
-        return True
-    except Exception as e:
-        st.error(f"Failed to create session backup: {e}")
-        return False
-
-def recover_session_data():
-    """Recover session data from backup if available"""
-    try:
-        backup_data = st.session_state.get('session_backup')
-        if not backup_data:
-            return False
-
-        # Restore basic session data
-        st.session_state.workflow_step = backup_data.get('workflow_step', 1)
-        st.session_state.customer_profile = backup_data.get('customer_profile', {})
-        st.session_state.profile_generated = backup_data.get('profile_generated', False)
-        st.session_state.data_uploaded = backup_data.get('data_uploaded', False)
-        st.session_state.analysis_complete = backup_data.get('analysis_complete', False)
-
-        # Restore suburb data
-        if backup_data.get('has_suburb_data', False) and 'suburb_data_json' in backup_data:
-            try:
-                st.session_state.suburb_data = pd.read_json(backup_data['suburb_data_json'])
-            except Exception as e:
-                st.warning(f"Could not restore suburb data: {e}")
-
-        # Restore recommendations
-        if backup_data.get('has_recommendations', False) and 'recommendations' in backup_data:
-            try:
-                recs_data = backup_data['recommendations']
-                if isinstance(recs_data, dict):
-                    # Deserialize DataFrames in the dict
-                    restored_recs = {}
-                    for key, value in recs_data.items():
-                        if isinstance(value, str) and key.endswith('_recommendations'):
-                            try:
-                                restored_recs[key] = pd.read_json(value)
-                            except:
-                                restored_recs[key] = value
-                        else:
-                            restored_recs[key] = value
-                    st.session_state.recommendations = restored_recs
-                else:
-                    st.session_state.recommendations = recs_data
-            except Exception as e:
-                st.warning(f"Could not restore recommendations: {e}")
-
-        return True
-    except Exception as e:
-        st.warning(f"Failed to recover session data: {e}")
-        return False
-
-def update_workflow_step(step):
-    """Update the current workflow step and backup data"""
-    st.session_state.workflow_step = step
-    backup_session_data()  # Auto-backup when workflow advances
-
-def reset_session_state():
-    """Reset all session state variables"""
-    keys_to_reset = [
-        'customer_profile', 'profile_generated', 'suburb_data', 'data_uploaded',
-        'filtered_suburbs', 'recommendations', 'analysis_complete', 'final_report',
-        'session_backup', 'session_backup_available'
-    ]
-
-    for key in keys_to_reset:
-        if key in st.session_state:
-            del st.session_state[key]
-
-    st.session_state.workflow_step = 1
-    st.session_state.current_page = 'home'
-
-def get_workflow_progress():
-    """Get the current workflow progress as percentage"""
-    total_steps = 5  # 5-step workflow: Dashboard, Profile, Data, Recommendations, Reports
-    current_step = min(st.session_state.workflow_step, total_steps)  # Cap at max steps
-    return (current_step / total_steps) * 100
-
-def render_workflow_progress(current_step=None):
-    """
-    Render consistent 4-step workflow progress indicator across all pages
-
-    Args:
-        current_step: Optional step number (1-4) to highlight as current
-                     If not provided, uses st.session_state.workflow_step
-    """
-    if current_step is None:
-        current_step = st.session_state.get('workflow_step', 1)
-
-    # Define workflow steps with their completion status
-    steps = [
-        {
-            'number': 1,
-            'name': 'Customer Profile',
-            'icon_pending': '⏳',
-            'icon_current': '🔄',
-            'icon_complete': '✅',
-            'is_complete': st.session_state.get('profile_generated', False)
-        },
-        {
-            'number': 2,
-            'name': 'Data Upload',
-            'icon_pending': '⏳',
-            'icon_current': '🔄',
-            'icon_complete': '✅',
-            'is_complete': st.session_state.get('data_uploaded', False)
-        },
-        {
-            'number': 3,
-            'name': 'Analysis & Recommendations',
-            'icon_pending': '⏳',
-            'icon_current': '🔄',
-            'icon_complete': '✅',
-            'is_complete': st.session_state.get('recommendations') is not None
-        },
-        {
-            'number': 4,
-            'name': 'Reports',
-            'icon_pending': '⏳',
-            'icon_current': '🔄',
-            'icon_complete': '✅',
-            'is_complete': st.session_state.get('final_report') is not None
-        }
-    ]
-
-    # Render progress indicator
-    progress_cols = st.columns(4)
-
-    for idx, step in enumerate(steps):
-        with progress_cols[idx]:
-            step_num = step['number']
-            is_current = (step_num == current_step)
-            is_complete = step['is_complete']
-
-            # Determine icon and styling
-            if is_complete:
-                icon = step['icon_complete']
-                style = ""
-            elif is_current:
-                icon = step['icon_current']
-                style = "**"
-            else:
-                icon = step['icon_pending']
-                style = ""
-
-            # Format text
-            text = f"{icon} Step {step_num}: {step['name']}"
-            if style:
-                text = f"{style}{text}{style}"
-
-            st.markdown(text)
 
 def save_customer_profile(profile_data):
-    """Save customer profile and create backup"""
     st.session_state.customer_profile = profile_data
     st.session_state.profile_generated = True
-    backup_session_data()
+    _file_save()
+
 
 def save_suburb_data(data):
-    """Save suburb data and create backup"""
     st.session_state.suburb_data = data
     st.session_state.data_uploaded = True
-    backup_session_data()
+    _file_save()
+
+
+def save_recommendations(recommendations):
+    st.session_state.recommendations = recommendations
+    st.session_state.analysis_complete = True
+    _file_save()
 
 
 def save_raw_dataset(source_key: str, df) -> None:
@@ -329,37 +219,117 @@ def save_raw_dataset(source_key: str, df) -> None:
 
 
 def get_raw_dataset(source_key: str):
-    """Retrieve a staged fetched dataset."""
     return st.session_state.get('raw_fetched_datasets', {}).get(source_key)
 
 
 def set_fetch_status(source_key: str, status: str) -> None:
-    """Update fetch status for a source. Status: pending|fetching|complete|failed"""
     if 'fetch_status' not in st.session_state:
         st.session_state.fetch_status = {}
     st.session_state.fetch_status[source_key] = status
 
 
 def clear_raw_datasets() -> None:
-    """Clear all staged fetched datasets."""
     st.session_state.raw_fetched_datasets = {}
     st.session_state.fetch_status = {}
 
 
-def save_recommendations(recommendations):
-    """Save recommendations and create backup"""
-    st.session_state.recommendations = recommendations
-    st.session_state.analysis_complete = True
-    backup_session_data()
+def update_workflow_step(step):
+    st.session_state.workflow_step = step
+    _file_save()
+
+
+def reset_session_state():
+    """Reset all session state variables and delete the session file."""
+    sid = st.session_state.get('session_file_id')
+    if sid:
+        try:
+            _session_path(sid).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    keys_to_reset = [
+        'customer_profile', 'profile_generated', 'suburb_data', 'data_uploaded',
+        'filtered_suburbs', 'recommendations', 'analysis_complete', 'final_report',
+        'session_backup', 'session_backup_available', 'session_file_id',
+        '_file_session_loaded', 'chat_history',
+    ]
+    for key in keys_to_reset:
+        if key in st.session_state:
+            del st.session_state[key]
+
+    st.session_state.workflow_step = 1
+    st.session_state.current_page = 'home'
+    try:
+        st.query_params.clear()
+    except Exception:
+        pass
+
+
+# ── Legacy backup (in-memory, kept for compatibility) ────────────────────────
+
+def backup_session_data():
+    """Legacy in-memory backup — delegates to file-based persistence."""
+    _file_save()
+
+
+def recover_session_data():
+    """Legacy recovery — handled by initialize_session_state now."""
+    sid = st.session_state.get('session_file_id')
+    return restore_from_file(sid) if sid else False
+
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+
+def get_workflow_progress():
+    total_steps = 5
+    current_step = min(st.session_state.workflow_step, total_steps)
+    return (current_step / total_steps) * 100
+
 
 def get_session_status():
-    """Get current session status for debugging"""
     return {
         'session_id': st.session_state.get('session_id', 'N/A'),
+        'file_session_id': st.session_state.get('session_file_id', 'N/A'),
         'workflow_step': st.session_state.get('workflow_step', 1),
         'profile_generated': st.session_state.get('profile_generated', False),
         'data_uploaded': st.session_state.get('data_uploaded', False),
         'analysis_complete': st.session_state.get('analysis_complete', False),
         'backup_available': st.session_state.get('session_backup_available', False),
-        'last_activity': st.session_state.get('last_activity', 'N/A')
+        'last_activity': st.session_state.get('last_activity', 'N/A'),
     }
+
+
+def render_workflow_progress(current_step=None):
+    """Render consistent 4-step workflow progress indicator."""
+    if current_step is None:
+        current_step = st.session_state.get('workflow_step', 1)
+
+    steps = [
+        {'number': 1, 'name': 'Customer Profile',
+         'is_complete': st.session_state.get('profile_generated', False)},
+        {'number': 2, 'name': 'Data Upload',
+         'is_complete': st.session_state.get('data_uploaded', False)},
+        {'number': 3, 'name': 'Analysis & Recommendations',
+         'is_complete': st.session_state.get('recommendations') is not None},
+        {'number': 4, 'name': 'Reports',
+         'is_complete': st.session_state.get('final_report') is not None},
+    ]
+
+    progress_cols = st.columns(4)
+    for idx, step in enumerate(steps):
+        with progress_cols[idx]:
+            step_num = step['number']
+            is_current = (step_num == current_step)
+            is_complete = step['is_complete']
+
+            if is_complete:
+                icon, style = '✅', ''
+            elif is_current:
+                icon, style = '🔄', '**'
+            else:
+                icon, style = '⏳', ''
+
+            text = f"{icon} Step {step_num}: {step['name']}"
+            if style:
+                text = f"{style}{text}{style}"
+            st.markdown(text)

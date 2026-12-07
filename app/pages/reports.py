@@ -837,9 +837,18 @@ def generate_pdf_report():
                     state = suburb.get('State', '')
 
                     # Get metrics
-                    price = suburb.get('Median Price', 0)
-                    yield_val = suburb.get('Rental Yield on Houses', 0)
-                    growth = suburb.get('10 yr Avg. Annual Growth', 0)
+                    try:
+                        price = float(suburb.get('Median Price') or 0)
+                    except (TypeError, ValueError):
+                        price = 0
+                    try:
+                        yield_val = float(suburb.get('Rental Yield on Houses') or 0)
+                    except (TypeError, ValueError):
+                        yield_val = 0
+                    try:
+                        growth = float(suburb.get('10 yr Avg. Annual Growth') or 0)
+                    except (TypeError, ValueError):
+                        growth = 0
 
                     suburb_text = f"<b>{idx}. {suburb_name}, {state}</b><br/>"
                     if price > 0:
@@ -925,14 +934,25 @@ def generate_pdf_report():
                     # Create table data for metrics
                     table_data = []
 
-                    if 'Median Price' in suburb and suburb['Median Price'] > 0:
-                        table_data.append(['Median Price', f"${suburb['Median Price']:,.0f}"])
-                    if 'Rental Yield on Houses' in suburb and suburb['Rental Yield on Houses'] > 0:
-                        table_data.append(['Rental Yield', f"{suburb['Rental Yield on Houses']:.1f}%"])
-                    if '10 yr Avg. Annual Growth' in suburb and suburb['10 yr Avg. Annual Growth'] != 0:
-                        table_data.append(['10-Year Growth', f"{suburb['10 yr Avg. Annual Growth']:.1f}%"])
-                    if 'Distance (km) to CBD' in suburb and suburb['Distance (km) to CBD'] > 0:
-                        table_data.append(['Distance to CBD', f"{suburb['Distance (km) to CBD']:.0f} km"])
+                    def _safe_float(val):
+                        try:
+                            return float(val)
+                        except (TypeError, ValueError):
+                            return None
+
+                    _price = _safe_float(suburb.get('Median Price'))
+                    _yield = _safe_float(suburb.get('Rental Yield on Houses'))
+                    _growth = _safe_float(suburb.get('10 yr Avg. Annual Growth'))
+                    _dist = _safe_float(suburb.get('Distance (km) to CBD'))
+
+                    if _price and _price > 0:
+                        table_data.append(['Median Price', f"${_price:,.0f}"])
+                    if _yield and _yield > 0:
+                        table_data.append(['Rental Yield', f"{_yield:.1f}%"])
+                    if _growth and _growth != 0:
+                        table_data.append(['10-Year Growth', f"{_growth:.1f}%"])
+                    if _dist and _dist > 0:
+                        table_data.append(['Distance to CBD', f"{_dist:.0f} km"])
 
                     if table_data:
                         table = Table(table_data, colWidths=[2*inch, 2*inch])
@@ -949,8 +969,9 @@ def generate_pdf_report():
                         story.append(Spacer(1, 12))
 
                     # AI Score and reasoning
-                    if 'AI_Score' in suburb and suburb['AI_Score'] > 0:
-                        story.append(Paragraph(f"<b>AI Investment Score:</b> {suburb['AI_Score']:.0f}/100", styles['Normal']))
+                    _ai_score = _safe_float(suburb.get('AI_Score'))
+                    if _ai_score and _ai_score > 0:
+                        story.append(Paragraph(f"<b>AI Investment Score:</b> {_ai_score:.0f}/100", styles['Normal']))
                         if 'AI_Reasons' in suburb and suburb['AI_Reasons']:
                             story.append(Paragraph("<b>AI Analysis:</b>", styles['Normal']))
                             reasons = suburb['AI_Reasons'].split('; ')
